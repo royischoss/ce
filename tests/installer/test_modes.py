@@ -453,3 +453,154 @@ def test_controller_and_app_installs_the_controller_first_and_removes_it_last(
     cli.execute_both(*modes.split_phases(settings))
 
     assert calls == order
+
+
+# ------------------------------------------------------------------------------------------
+# Review fixes
+# ------------------------------------------------------------------------------------------
+
+
+def test_saved_values_stay_out_of_the_debug_log(settings, monkeypatch):
+    seen = {}
+
+    def fake_helm(_settings, *args, **kwargs):
+        seen.update(kwargs)
+        return Result(0, "{}")
+
+    monkeypatch.setattr(modes, "helm", fake_helm)
+    modes.release_mode(settings, "r", "ns")
+
+    assert seen.get("log_stdout") is False
+
+
+def test_a_full_mode_uninstall_of_the_controller_is_refused(settings, cluster):
+    cluster(CONTROLLER, modes_by_name={"mlrun-ce-controller": "controller"})
+    settings.namespace, settings.release_name = "controller", "mlrun-ce-controller"
+    modes.resolve_mode(settings)
+
+    with pytest.raises(InstallerError) as raised:
+        cli.uninstall(settings)
+
+    assert "--mode controller" in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("installed", "refused"), [("full", False), ("controller", True), ("app", True)]
+)
+def test_full_mode_runs_only_on_a_full_release(settings, cluster, installed, refused):
+    cluster(modes_by_name={"mlrun-ce": installed})
+
+    if refused:
+        with pytest.raises(InstallerError):
+            modes.refuse_a_split_release_in_full_mode(settings)
+    else:
+        modes.refuse_a_split_release_in_full_mode(settings)
+
+
+def test_the_controller_is_not_uninstalled_unless_every_namespace_was_checked(
+    settings, monkeypatch, recorder
+):
+    rec = recorder({"--all-namespaces": Result(1, "", "forbidden"), "list": Result(0, "[]")})
+    monkeypatch.setattr(helm_ops, "helm", rec)
+    monkeypatch.setattr(modes, "helm", rec)
+    settings.mode, settings.non_interactive = "controller", True
+    modes.resolve_mode(settings)
+
+    with pytest.raises(InstallerError):
+        modes.refuse_an_unsafe_uninstall(settings)
+
+
+def test_a_controller_is_not_installed_into_an_app_namespace(settings, cluster):
+    app = {"name": "mlrun-ce", "namespace": "team-a", "chart": "mlrun-ce-0.12.0"}
+    cluster(app, modes_by_name={"mlrun-ce": "app"})
+    settings.mode, settings.controller_namespace = "controller", "team-a"
+    modes.resolve_mode(settings)
+
+    with pytest.raises(InstallerError) as raised:
+        modes.refuse_conflicting_releases(settings)
+
+    assert "--controller-namespace" in str(raised.value)
+
+
+def test_an_app_release_keeps_the_controllers_parts_off(settings, capture_logs):
+    logs = capture_logs(modes)
+    app_settings(
+        settings,
+        enable_otel_operator=True,
+        enabled_by_config=["disable_mpi", "disable_model_monitoring", "disable_system_monitoring"],
+    )
+
+    values = helm_ops.set_flags_to_values(helm_ops.build_set_flags(settings))
+    modes.warn_about_controller_owned_options(settings)
+
+    assert values["opentelemetry-operator"]["enabled"] is False
+    assert values["strimzi-kafka-operator"]["enabled"] is False
+    assert values["kube-prometheus-stack"]["enabled"] is False
+    assert values["mpi-operator"]["crd"]["create"] is False
+    assert values["mpi-operator"]["rbac"]["clusterResources"]["create"] is False
+    assert values["mpi-operator"]["deployment"]["create"] is True
+    assert values["kafka"]["enabled"] is True
+    assert any("OpenTelemetry operator" in line and "monitoring" in line for line in logs)
+
+
+def test_an_app_never_reserves_the_monitoring_nodeports(settings):
+    app_settings(settings, enabled_by_config=["disable_system_monitoring"])
+
+    keys = validators._nodeport_keys_in_use(settings, {})
+
+    assert not [key for key in keys if key.startswith("kube-prometheus-stack.")]
+
+
+def test_disabling_model_monitoring_drops_the_kafka_rbac_too(settings):
+    settings.disable_model_monitoring = True
+
+    values = helm_ops.set_flags_to_values(helm_ops.build_set_flags(settings))
+
+    assert values["kafka"]["rbac"]["enabled"] is False
+
+
+@pytest.mark.parametrize(
+    ("mode_values", "checked"),
+    [({}, True), ({"kafka": {"rbac": {"enabled": False}}}, False)],
+)
+def test_the_kafka_rights_follow_the_effective_rbac_value(
+    settings, monkeypatch, recorder, mode_values, checked
+):
+    rec = recorder({"can-i": Result(0, "yes")})
+    monkeypatch.setattr(modes, "kubectl", rec)
+    app_settings(settings, mode_values=mode_values, controller_in_this_run=True)
+
+    assert modes.validate_mode(settings)
+    assert bool(rec.ran("can-i create rolebindings --namespace controller")) is checked
+
+
+def test_the_binding_rights_are_checked(settings, monkeypatch, recorder, capture_logs):
+    logs = capture_logs(modes)
+    rec = recorder(
+        {
+            "can-i create rolebindings": Result(0, "no"),
+            "can-i create clusterrolebindings": Result(0, "no"),
+            "can-i": Result(0, "yes"),
+        }
+    )
+    monkeypatch.setattr(modes, "kubectl", rec)
+    app_settings(
+        settings,
+        mode_values={"opentelemetry": {"collector": {"enabled": True}}},
+        controller_in_this_run=True,
+    )
+
+    assert not modes.validate_mode(settings)
+    assert any("create rolebindings in 'controller'" in line for line in logs)
+    assert any("create clusterrolebindings" in line for line in logs)
+
+
+def test_the_collector_needs_the_controllers_otel_crds(settings, monkeypatch, recorder):
+    missing = {"get crd opentelemetrycollectors": Result(1, "", "NotFound")}
+    rec = recorder({**missing, "get ": Result(0, "x")})
+    monkeypatch.setattr(modes, "kubectl", rec)
+    app_settings(settings, mode_values={"opentelemetry": {"collector": {"enabled": True}}})
+
+    assert modes.controller_objects_missing(settings) == [
+        "crd/opentelemetrycollectors.opentelemetry.io"
+    ]

@@ -20,9 +20,14 @@ exit: 0
 ["kubectl", "get", "crd", "mpijobs.kubeflow.org", "-o", "name"]
 ["kubectl", "get", "clusterrole", "mpi-operator", "-o", "name"]
 ["kubectl", "get", "crd", "kafkas.kafka.strimzi.io", "-o", "name"]
+["kubectl", "get", "crd", "opentelemetrycollectors.opentelemetry.io", "-o", "name"]
+["kubectl", "get", "crd", "instrumentations.opentelemetry.io", "-o", "name"]
+["kubectl", "get", "crd", "opampbridges.opentelemetry.io", "-o", "name"]
 ["kubectl", "auth", "can-i", "create", "deployments", "--namespace", "team-b"]
 ["kubectl", "auth", "can-i", "create", "roles", "--namespace", "controller"]
+["kubectl", "auth", "can-i", "create", "rolebindings", "--namespace", "controller"]
 ["kubectl", "auth", "can-i", "create", "clusterroles"]
+["kubectl", "auth", "can-i", "create", "clusterrolebindings"]
 ["kubectl", "get", "secret", "registry-credentials", "--namespace", "team-b", "-o", "jsonpath=exists:{.metadata.labels.app\\.kubernetes\\.io/managed-by}"]
 ["helm", "get", "values", "mlrun-ce", "--namespace", "team-b", "-o", "json"]
 ["kubectl", "version", "-o", "json"]
@@ -60,4 +65,16 @@ spark-operator:
 kafka:
   rbac:
     operatorNamespace: controller
+mpi-operator:
+  crd:
+    create: false
+  rbac:
+    clusterResources:
+      create: false
+strimzi-kafka-operator:
+  enabled: false
+kube-prometheus-stack:
+  enabled: false
+opentelemetry-operator:
+  enabled: false
 installerMode: app

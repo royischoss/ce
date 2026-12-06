@@ -280,9 +280,11 @@ def _nodeport_keys_in_use(settings: Settings, user_values: dict) -> List[str]:
     if settings.disable_model_monitoring:
         off.add("timescaledb.service.nodePort")
     if settings.mode == "app":
-        # The app file turns some components off, and their ports with them.
+        # The app file turns some components off, and their ports with them; monitoring
+        # is controller-owned, so it stays off whatever the config says.
         off |= {key for key in NODEPORTS
-                if _lookup(user_values, key.split(".")[0] + ".enabled") is False}  # fmt: skip
+                if _lookup(user_values, key.split(".")[0] + ".enabled") is False
+                or key.startswith("kube-prometheus-stack.")}  # fmt: skip
     keys = []
     for key in NODEPORTS:
         service_type = _lookup(user_values, key.rsplit(".", 1)[0] + ".type")

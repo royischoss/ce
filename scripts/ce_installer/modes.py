@@ -64,6 +64,12 @@ CONTROLLER_OBJECTS: Tuple[Tuple[str, str, str], ...] = (
     ("disable_mpi", "clusterrole", "mpi-operator"),
     ("disable_model_monitoring", "crd", "kafkas.kafka.strimzi.io"),
 )
+# What the app's OpenTelemetry CR-installer hook waits for.
+OTEL_CRDS = (
+    "opentelemetrycollectors.opentelemetry.io",
+    "instrumentations.opentelemetry.io",
+    "opampbridges.opentelemetry.io",
+)
 # The subcharts whose crds/ the controller release installs, by their values key.
 CRD_SUBCHARTS = ("spark-operator", "strimzi-kafka-operator")
 
@@ -204,7 +210,9 @@ def chart_version(settings: Settings) -> str:
 
 def release_mode(settings: Settings, name: str, namespace: str) -> str:
     """full, controller or app, from the release's marker or the mode file's tell-tale keys."""
-    result = helm(settings, "get", "values", name, "--namespace", namespace, "-o", "json")
+    result = helm(
+        settings, "get", "values", name, "--namespace", namespace, "-o", "json", log_stdout=False
+    )
     try:
         values = json.loads(result.out) if result.ok and result.out.strip() else {}
     except ValueError:
@@ -220,10 +228,12 @@ def release_mode(settings: Settings, name: str, namespace: str) -> str:
     return "full"
 
 
-def _releases(settings: Settings) -> List[Dict]:
+def _releases(settings: Settings, strict: bool = False) -> List[Dict]:
     releases, error = _list_mlrun_ce_releases(settings, all_namespaces=True)
     if releases is not None:
         return releases
+    if strict:
+        raise die(f"{error}\n  Can't confirm that no app release still uses the controller.")
     log_warn(error)
     log_warn(f"  Checking only '{settings.namespace}' for MLRun CE releases.")
     releases, error = _list_mlrun_ce_releases(settings)
@@ -270,6 +280,11 @@ def refuse_conflicting_releases(settings: Settings) -> None:
                     f"Pass --controller-namespace {namespace}."
                 )
             settings.controller_chart_version = _chart_version_of(release)
+        elif settings.mode == "controller" and namespace == settings.namespace:
+            raise die(
+                f"Namespace '{namespace}' already has an app release: {where}. Pick another "
+                "--controller-namespace for the controller."
+            )
         elif settings.mode == "app" and namespace == settings.namespace:
             raise die(
                 f"Namespace '{settings.namespace}' already has MLRun CE: {where}. Set "
@@ -280,6 +295,17 @@ def refuse_conflicting_releases(settings: Settings) -> None:
                 f"Release name '{name}' is taken by {where}, and app releases share "
                 "cluster-wide names. Set RELEASE_NAME to another name."
             )
+
+
+def refuse_a_split_release_in_full_mode(settings: Settings) -> None:
+    """--mode full on a controller or app release would bypass that mode's safeguards."""
+    installed = release_mode(settings, settings.release_name, settings.namespace)
+    if installed == "full":
+        return
+    raise die(
+        f"Release {settings.release_name} in '{settings.namespace}' was installed as "
+        f"'{installed}'. Run the installer with --mode {installed}."
+    )
 
 
 def refuse_an_app_newer_than_its_controller(settings: Settings) -> None:
@@ -316,9 +342,11 @@ def _missing_rights(settings: Settings, needed: List[Tuple[str, str, str, str]])
 def controller_objects_missing(settings: Settings) -> List[str]:
     """`kind/name` for each object an app needs and the cluster does not have."""
     missing, unreadable = [], []
-    for flag, kind, name in CONTROLLER_OBJECTS:
-        if flag and getattr(settings, flag):
-            continue
+    objects = [(kind, name) for flag, kind, name in CONTROLLER_OBJECTS
+               if not (flag and getattr(settings, flag))]  # fmt: skip
+    if _otel_collector_on(settings):
+        objects += [("crd", name) for name in OTEL_CRDS]
+    for kind, name in objects:
         found = kubectl(settings, "get", kind, name, "-o", "name")
         if found.ok:
             continue
@@ -337,6 +365,25 @@ def _otel_collector_on(settings: Settings) -> bool:
     if settings.otel_set_by_cli:
         return settings.enable_otel_collector
     return _lookup(merged_values(settings), "opentelemetry.collector.enabled") is True
+
+
+def _kafka_rbac_on(settings: Settings) -> bool:
+    if settings.disable_model_monitoring:
+        return False
+    return _lookup(merged_values(settings), "kafka.rbac.enabled") is not False
+
+
+def warn_about_controller_owned_options(settings: Settings) -> None:
+    """Name the options an app release ignores because the controller owns them."""
+    if settings.mode != "app":
+        return
+    ignored = []
+    if settings.enable_otel_operator:
+        ignored.append("the OpenTelemetry operator")
+    if "disable_system_monitoring" in settings.enabled_by_config:
+        ignored.append("system monitoring (Prometheus and Grafana)")
+    if ignored:
+        log_warn(f"  An app release leaves {' and '.join(ignored)} to the controller: ignored.")
 
 
 def validate_mode(settings: Settings) -> bool:
@@ -367,19 +414,17 @@ def validate_mode(settings: Settings) -> bool:
                 log_warn("  Ask a cluster admin to run the installer with --mode controller.")
             ok = False
     needed = [("create", "deployments", settings.namespace, "the MLRun services")]
-    if not settings.disable_model_monitoring:
-        needed.append(
-            (
-                "create",
-                "roles",
-                settings.controller_namespace,
-                "Kafka access to the operator (or --disable-model-monitoring)",
-            )
-        )
+    if _kafka_rbac_on(settings):
+        why = "Kafka access to the operator (or --disable-model-monitoring)"
+        needed += [
+            ("create", resource, settings.controller_namespace, why)
+            for resource in ("roles", "rolebindings")
+        ]
     if _otel_collector_on(settings):
-        needed.append(
-            ("create", "clusterroles", "", "the OpenTelemetry collector (or --enable-otel off)")
-        )
+        why = "the OpenTelemetry collector (or --enable-otel off)"
+        needed += [
+            ("create", resource, "", why) for resource in ("clusterroles", "clusterrolebindings")
+        ]
     return _report_rights(settings, needed, "Ask for these rights, or turn the feature off.") and ok
 
 
@@ -460,7 +505,7 @@ def app_releases(settings: Settings) -> List[str]:
     """`name in 'namespace'` for every app release in the cluster."""
     return [
         f"{r.get('name')} in '{r.get('namespace')}'"
-        for r in _releases(settings)
+        for r in _releases(settings, strict=True)
         if release_mode(settings, str(r.get("name")), str(r.get("namespace"))) == "app"
     ]
 

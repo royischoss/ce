@@ -63,12 +63,14 @@ from .modes import (
     controller_crds_present,
     load_mode_values,
     reconcile_controller_crds,
+    refuse_a_split_release_in_full_mode,
     refuse_an_app_newer_than_its_controller,
     refuse_an_unsafe_uninstall,
     refuse_conflicting_releases,
     resolve_mode,
     split_phases,
     validate_mode,
+    warn_about_controller_owned_options,
 )
 from .registry import (
     apply_registry_secret,
@@ -358,8 +360,19 @@ def execute_both(controller: Settings, app: Settings) -> None:
 def uninstall(settings: Settings) -> None:
     if settings.mode == "app" and settings.namespace == settings.controller_namespace:
         raise die("--mode app uninstalls an app release; this is the controller namespace.")
+    if settings.mode == "full":
+        refuse_a_split_release_in_full_mode(settings)
     refuse_an_unsafe_uninstall(settings)
     do_uninstall(settings)
+
+
+def refuse_colliding_releases(settings: Settings) -> None:
+    if settings.mode not in ("", "full"):
+        refuse_conflicting_releases(settings)
+        return
+    refuse_a_second_release(settings)
+    if settings.installed_chart_version:
+        refuse_a_split_release_in_full_mode(settings)
 
 
 def prepare(settings: Settings) -> bool:
@@ -382,10 +395,7 @@ def prepare(settings: Settings) -> bool:
     validate_chart_path(settings)
 
     # Not a validator: --skip-validators must not wave through a release that collides.
-    if settings.mode in ("", "full"):
-        refuse_a_second_release(settings)
-    else:
-        refuse_conflicting_releases(settings)
+    refuse_colliding_releases(settings)
     if not settings.skip_validators:
         run_blocking_validators(settings)
     if not settings.chart_ref:
@@ -393,6 +403,7 @@ def prepare(settings: Settings) -> bool:
     refuse_an_unasked_downgrade(settings)
     if settings.mode in ("controller", "app"):
         load_mode_values(settings)
+        warn_about_controller_owned_options(settings)
         refuse_an_app_newer_than_its_controller(settings)
         if not settings.skip_validators and not validate_mode(settings):
             raise die(

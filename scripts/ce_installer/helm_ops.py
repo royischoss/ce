@@ -80,9 +80,18 @@ COMPONENT_KEYS: Dict[str, Tuple[str, ...]] = {
     "disable_model_monitoring": (
         "strimzi-kafka-operator.enabled",
         "kafka.enabled",
+        "kafka.rbac.enabled",
         "timescaledb.enabled",
     ),
 }
+# Cluster-wide parts the controller release owns; an app release keeps them off.
+CONTROLLER_OWNED_KEYS = (
+    "mpi-operator.crd.create",
+    "mpi-operator.rbac.clusterResources.create",
+    "strimzi-kafka-operator.enabled",
+    "kube-prometheus-stack.enabled",
+    "opentelemetry-operator.enabled",
+)
 
 
 def build_set_flags(settings: Settings) -> List[str]:
@@ -120,7 +129,8 @@ def build_set_flags(settings: Settings) -> List[str]:
     for attr, keys in COMPONENT_KEYS.items():
         if getattr(settings, attr) or attr in settings.enabled_by_config:
             enabled = str(not getattr(settings, attr)).lower()
-            flags += [arg for key in keys for arg in ("--set", f"{key}={enabled}")]
+            written = [key for key in keys if not _controller_owned(settings, key)]
+            flags += [arg for key in written for arg in ("--set", f"{key}={enabled}")]
 
     if settings.enable_ingress:
         flags += ingress_set_flags(settings)
@@ -133,7 +143,7 @@ def build_set_flags(settings: Settings) -> List[str]:
         ("opentelemetry.namespaceLabel.enabled", settings.enable_otel_namespace_label),
         ("opentelemetry.instrumentation.enabled", settings.enable_otel_instrumentation),
     ):
-        if enabled or settings.otel_set_by_cli:
+        if (enabled or settings.otel_set_by_cli) and not _controller_owned(settings, key):
             flags += ["--set", f"{key}={str(enabled).lower()}"]
 
     if settings.local_registry:
@@ -171,9 +181,15 @@ def build_set_flags(settings: Settings) -> List[str]:
         # The app file hard-codes both namespaces; these are the ones this run uses.
         flags += ["--set", f"spark-operator.spark.jobNamespaces[0]={settings.namespace}"]
         flags += ["--set", f"kafka.rbac.operatorNamespace={settings.controller_namespace}"]
+        # Over a -f file too: two releases can't own the same cluster-wide objects.
+        flags += [arg for key in CONTROLLER_OWNED_KEYS for arg in ("--set", f"{key}=false")]
         flags += ["--set", "installerMode=app"]
 
     return flags
+
+
+def _controller_owned(settings: Settings, key: str) -> bool:
+    return settings.mode == "app" and key in CONTROLLER_OWNED_KEYS
 
 
 def controller_set_flags(settings: Settings) -> List[str]:

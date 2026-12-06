@@ -24,7 +24,9 @@ exit: 0
 ["kubectl", "get", "storageclass", "-o", "jsonpath={range .items[*]}{.metadata.name}{\"=\"}{.metadata.annotations.storageclass\\.kubernetes\\.io/is-default-class}{\"=\"}{.metadata.annotations.storageclass\\.beta\\.kubernetes\\.io/is-default-class}{\"\\n\"}{end}"]
 ["kubectl", "auth", "can-i", "create", "deployments", "--namespace", "mlrun"]
 ["kubectl", "auth", "can-i", "create", "roles", "--namespace", "controller"]
+["kubectl", "auth", "can-i", "create", "rolebindings", "--namespace", "controller"]
 ["kubectl", "auth", "can-i", "create", "clusterroles"]
+["kubectl", "auth", "can-i", "create", "clusterrolebindings"]
 ["kubectl", "get", "secret", "registry-credentials", "--namespace", "mlrun", "-o", "jsonpath=exists:{.metadata.labels.app\\.kubernetes\\.io/managed-by}"]
 ["helm", "get", "values", "mlrun-ce", "--namespace", "mlrun", "-o", "json"]
 ["kubectl", "version", "-o", "json"]
@@ -46,6 +48,9 @@ exit: 0
 ["kubectl", "get", "crd", "mpijobs.kubeflow.org", "-o", "name"]
 ["kubectl", "get", "clusterrole", "mpi-operator", "-o", "name"]
 ["kubectl", "get", "crd", "kafkas.kafka.strimzi.io", "-o", "name"]
+["kubectl", "get", "crd", "opentelemetrycollectors.opentelemetry.io", "-o", "name"]
+["kubectl", "get", "crd", "instrumentations.opentelemetry.io", "-o", "name"]
+["kubectl", "get", "crd", "opampbridges.opentelemetry.io", "-o", "name"]
 --- controller installer values ---
 # Written by the MLRun CE installer: every value it resolved for this release, and no
 # secrets (the registry password lives only in the pull Secret). Rewritten on every run,
@@ -69,4 +74,16 @@ spark-operator:
 kafka:
   rbac:
     operatorNamespace: controller
+mpi-operator:
+  crd:
+    create: false
+  rbac:
+    clusterResources:
+      create: false
+strimzi-kafka-operator:
+  enabled: false
+kube-prometheus-stack:
+  enabled: false
+opentelemetry-operator:
+  enabled: false
 installerMode: app

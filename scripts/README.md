@@ -617,7 +617,10 @@ The installer passes the mode's values file to helm first, then your `-f`, then 
 values. In an app release it also:
 - sets `spark-operator.spark.jobNamespaces` to the app namespace;
 - sets `kafka.rbac.operatorNamespace` to the controller namespace;
-- installs with `--skip-crds`, so the CRDs stay the controller's.
+- installs with `--skip-crds`, so the CRDs stay the controller's;
+- keeps the controller's parts off, over your `-f` and config too: the OpenTelemetry and
+  Strimzi operators, the MPI CRDs and cluster RBAC, and Prometheus/Grafana. It warns when
+  `--enable-otel-operator` or `components.monitoring` asks for them.
 
 ### Choosing a mode
 
@@ -677,7 +680,7 @@ Checked before anything is written. `--skip-validators` skips the check.
 | Mode | Needs |
 |---|---|
 | `controller` | `create` on CRDs, ClusterRoles, ClusterRoleBindings, MutatingWebhookConfigurations and PriorityClasses |
-| `app` | Namespaced resources in `NAMESPACE`. Also `create roles` in the controller namespace, for Kafka (or pass `--disable-model-monitoring`), and `create clusterroles`, for the OpenTelemetry collector (or pass `--enable-otel off`) |
+| `app` | Namespaced resources in `NAMESPACE`. Also `create roles` and `create rolebindings` in the controller namespace, for Kafka (or pass `--disable-model-monitoring`), and `create clusterroles` and `create clusterrolebindings`, for the OpenTelemetry collector (or pass `--enable-otel off`) |
 
 An app install also checks that the controller is installed: it looks for the Nuclio,
 Argo, Spark, MPI and Strimzi CRDs, the shared ClusterRoles and the PriorityClass. If any is
