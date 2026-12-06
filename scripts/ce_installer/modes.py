@@ -315,13 +315,21 @@ def _missing_rights(settings: Settings, needed: List[Tuple[str, str, str, str]])
 
 def controller_objects_missing(settings: Settings) -> List[str]:
     """`kind/name` for each object an app needs and the cluster does not have."""
-    missing = []
+    missing, unreadable = [], []
     for flag, kind, name in CONTROLLER_OBJECTS:
         if flag and getattr(settings, flag):
             continue
         found = kubectl(settings, "get", kind, name, "-o", "name")
-        if not found.ok and "forbidden" not in found.err.lower():
+        if found.ok:
+            continue
+        # A namespace-only user can't read cluster-scoped objects; that isn't "missing".
+        if "forbidden" in found.err.lower():
+            unreadable.append(f"{kind}/{name}")
+        else:
             missing.append(f"{kind}/{name}")
+    if unreadable:
+        log_warn(f"  Can't read {', '.join(unreadable)}, so the controller check was skipped.")
+        log_warn("  If the controller isn't installed, the app install will fail.")
     return missing
 
 

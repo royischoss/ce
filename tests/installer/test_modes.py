@@ -281,11 +281,15 @@ def test_an_app_without_a_controller_points_an_admin_at_controller_and_app(
     assert any("--mode controller+app" in line for line in logs)
 
 
-def test_an_object_the_user_may_not_read_is_not_reported_missing(settings, monkeypatch, recorder):
+def test_an_object_the_user_may_not_read_is_not_reported_missing(
+    settings, monkeypatch, recorder, capture_logs
+):
+    logs = capture_logs(modes)
     rec = recorder({"get ": Result(1, "", "Error from server (Forbidden): ...")})
     monkeypatch.setattr(modes, "kubectl", rec)
 
     assert modes.controller_objects_missing(app_settings(settings)) == []
+    assert any("controller check was skipped" in line for line in logs)
 
 
 def test_controller_and_app_does_not_look_for_the_controller_it_is_about_to_install(
