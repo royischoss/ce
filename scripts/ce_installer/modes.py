@@ -462,12 +462,12 @@ def _subchart_crds(chart: Path, subchart: str) -> List[Tuple[str, bytes]]:
 
 
 def reconcile_controller_crds(settings: Settings) -> None:
-    """Apply the crds/ CRDs of the controller's subcharts on an upgrade.
+    """Apply the crds/ CRDs of the controller's subcharts, on install and upgrade alike.
 
-    helm installs a subchart's crds/ once and never upgrades them, so after a chart bump
-    the operators would run against the old schemas.
+    helm never upgrades crds/, and installing them beside our server-side apply makes two
+    owners that conflict on the next install; so the controller runs helm with --skip-crds.
     """
-    if settings.mode != "controller" or not settings.installed_chart_version:
+    if settings.mode != "controller":
         return
     values = merged_values(settings)
     chart = chart_dir(settings)
@@ -492,8 +492,8 @@ def reconcile_controller_crds(settings: Settings) -> None:
             )
             applied.append(name)
     if applied:
-        verb = "Would update" if settings.dry_run else "Updated"
-        log_info(f"{verb} the controller's CRDs, which helm does not upgrade: {', '.join(applied)}")
+        verb = "Would apply" if settings.dry_run else "Applied"
+        log_info(f"{verb} the controller's CRDs: {', '.join(applied)}")
 
 
 # --------------------------------------------------------------------------------------

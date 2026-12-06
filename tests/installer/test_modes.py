@@ -391,14 +391,22 @@ def test_a_controller_upgrade_applies_the_crds_helm_skips(
     assert rec.inputs == ["a: 1\n", "b: 2\n"]
 
 
-def test_a_first_controller_install_leaves_the_crds_to_helm(settings, monkeypatch, recorder):
+def test_a_first_controller_install_applies_the_crds_too_and_helm_skips_them(
+    settings, monkeypatch, recorder, tmp_path
+):
+    charts = tmp_path / "charts"
+    charts.mkdir()
+    _packed_subchart(charts / "spark-operator-2.1.0.tgz", "spark-operator", "a: 1\n")
     rec = recorder()
     monkeypatch.setattr(modes, "kubectl", rec)
     settings.mode = "controller"
+    settings.chart_path = str(tmp_path)
+    settings.chart_ref = "mlrun-ce/mlrun-ce"
 
     modes.reconcile_controller_crds(settings)
 
-    assert rec.calls == []
+    assert rec.inputs == ["a: 1\n"]
+    assert "--skip-crds" in helm_ops.build_helm_install_command(settings, "installer.yaml")
 
 
 # ------------------------------------------------------------------------------------------

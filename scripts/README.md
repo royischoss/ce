@@ -700,8 +700,10 @@ NAMESPACE=team-a ./scripts/install.py --mode app --ce-version 0.14.0 --config ce
 An app may not run a newer chart than the controller; the installer refuses it. An older
 app keeps working, so teams can upgrade at their own pace.
 
-helm never upgrades a subchart's `crds/`, so on a controller upgrade the installer applies
-the Spark and Strimzi CRDs itself, with `kubectl apply --server-side`.
+helm never upgrades a subchart's `crds/`, so the installer applies the Spark and Strimzi
+CRDs itself, with `kubectl apply --server-side`, on every controller install and upgrade,
+and runs helm with `--skip-crds`. One owner means a controller reinstalled over CRDs left
+by an earlier one does not conflict.
 
 A release keeps its mode: to turn a `full` install into a split one, uninstall it first.
 

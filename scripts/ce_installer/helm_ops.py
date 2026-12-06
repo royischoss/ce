@@ -546,8 +546,8 @@ def build_helm_install_command(settings: Settings, installer_values: str = "") -
     if installer_values:
         cmd += ["--values", installer_values]
     cmd += migration_set_flags(settings)
-    if settings.mode == "app":
-        # The CRDs are the controller's; an app release must not take them over.
+    if settings.mode in ("app", "controller"):
+        # The installer applies the controller's crds/ itself; helm must not co-own them.
         cmd.append("--skip-crds")
     if settings.ce_version and not settings.chart_path:
         cmd += ["--version", settings.ce_version]
