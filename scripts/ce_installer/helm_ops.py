@@ -86,6 +86,11 @@ COMPONENT_KEYS: Dict[str, Tuple[str, ...]] = {
 }
 # Cluster-wide parts the controller release owns; an app release keeps them off.
 CONTROLLER_OWNED_KEYS = (
+    "nuclio.crd.create",
+    "pipelines.crd.enabled",
+    "pipelines.priority_class.enabled",
+    "spark-operator.controller.rbac.create",
+    "spark-operator.webhook.enable",
     "mpi-operator.crd.create",
     "mpi-operator.rbac.clusterResources.create",
     "strimzi-kafka-operator.enabled",

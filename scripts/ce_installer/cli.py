@@ -63,7 +63,8 @@ from .modes import (
     controller_crds_present,
     load_mode_values,
     reconcile_controller_crds,
-    refuse_a_split_release_in_full_mode,
+    refuse_a_collector_without_its_operator,
+    refuse_a_mode_mismatch,
     refuse_an_app_newer_than_its_controller,
     refuse_an_unsafe_uninstall,
     refuse_conflicting_releases,
@@ -346,6 +347,7 @@ def execute_both(controller: Settings, app: Settings) -> None:
     controller_secret = prepare(controller)
     adopt_chart_source(app, controller)
     app_secret = prepare(app)
+    refuse_a_collector_without_its_operator(controller, app)
     confirm_target(controller)
     confirm_target(app)
     apply(controller, controller_secret)
@@ -360,8 +362,7 @@ def execute_both(controller: Settings, app: Settings) -> None:
 def uninstall(settings: Settings) -> None:
     if settings.mode == "app" and settings.namespace == settings.controller_namespace:
         raise die("--mode app uninstalls an app release; this is the controller namespace.")
-    if settings.mode == "full":
-        refuse_a_split_release_in_full_mode(settings)
+    refuse_a_mode_mismatch(settings)
     refuse_an_unsafe_uninstall(settings)
     do_uninstall(settings)
 
@@ -372,7 +373,7 @@ def refuse_colliding_releases(settings: Settings) -> None:
         return
     refuse_a_second_release(settings)
     if settings.installed_chart_version:
-        refuse_a_split_release_in_full_mode(settings)
+        refuse_a_mode_mismatch(settings)
 
 
 def prepare(settings: Settings) -> bool:

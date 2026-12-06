@@ -5,12 +5,12 @@ exit: 0
 ["docker", "info"]
 ["helm", "list", "--all-namespaces", "--deployed", "--failed", "--pending", "--superseded", "--uninstalling", "-o", "json"]
 ["helm", "version", "--short"]
-["kubectl", "get", "storageclass", "-o", "jsonpath={range .items[*]}{.metadata.name}{\"=\"}{.metadata.annotations.storageclass\\.kubernetes\\.io/is-default-class}{\"=\"}{.metadata.annotations.storageclass\\.beta\\.kubernetes\\.io/is-default-class}{\"\\n\"}{end}"]
 ["helm", "repo", "add", "--force-update", "mlrun-ce", "https://mlrun.github.io/ce"]
 ["helm", "repo", "update"]
 ["helm", "search", "repo", "mlrun-ce/mlrun-ce", "-o", "json"]
 ["helm", "pull", "mlrun-ce/mlrun-ce", "--untar", "--untardir", "<pulled chart>", "--version", "0.12.0"]
 ["kubectl", "auth", "can-i", "create", "customresourcedefinitions"]
+["kubectl", "auth", "can-i", "patch", "customresourcedefinitions"]
 ["kubectl", "auth", "can-i", "create", "clusterroles"]
 ["kubectl", "auth", "can-i", "create", "clusterrolebindings"]
 ["kubectl", "auth", "can-i", "create", "mutatingwebhookconfigurations"]
@@ -27,6 +27,11 @@ exit: 0
 ["kubectl", "auth", "can-i", "create", "rolebindings", "--namespace", "controller"]
 ["kubectl", "auth", "can-i", "create", "clusterroles"]
 ["kubectl", "auth", "can-i", "create", "clusterrolebindings"]
+["kubectl", "auth", "can-i", "get", "customresourcedefinitions"]
+["kubectl", "auth", "can-i", "list", "customresourcedefinitions"]
+["kubectl", "auth", "can-i", "get", "namespaces"]
+["kubectl", "auth", "can-i", "patch", "namespaces"]
+["kubectl", "auth", "can-i", "update", "namespaces"]
 ["kubectl", "get", "secret", "registry-credentials", "--namespace", "mlrun", "-o", "jsonpath=exists:{.metadata.labels.app\\.kubernetes\\.io/managed-by}"]
 ["helm", "get", "values", "mlrun-ce", "--namespace", "mlrun", "-o", "json"]
 ["kubectl", "version", "-o", "json"]
@@ -71,9 +76,22 @@ spark-operator:
   spark:
     jobNamespaces:
     - mlrun
+  controller:
+    rbac:
+      create: false
+  webhook:
+    enable: false
 kafka:
   rbac:
     operatorNamespace: controller
+nuclio:
+  crd:
+    create: false
+pipelines:
+  crd:
+    enabled: false
+  priority_class:
+    enabled: false
 mpi-operator:
   crd:
     create: false

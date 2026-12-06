@@ -20,6 +20,7 @@ import tarfile
 import pytest
 
 from ce_installer import cli, config, helm_ops, modes, validators
+from ce_installer import cluster as cluster_ops
 from ce_installer.console import Cancelled, InstallerError
 from ce_installer.shell import Result
 
@@ -500,9 +501,9 @@ def test_full_mode_runs_only_on_a_full_release(settings, cluster, installed, ref
 
     if refused:
         with pytest.raises(InstallerError):
-            modes.refuse_a_split_release_in_full_mode(settings)
+            modes.refuse_a_mode_mismatch(settings)
     else:
-        modes.refuse_a_split_release_in_full_mode(settings)
+        modes.refuse_a_mode_mismatch(settings)
 
 
 def test_the_controller_is_not_uninstalled_unless_every_namespace_was_checked(
@@ -612,3 +613,133 @@ def test_the_collector_needs_the_controllers_otel_crds(settings, monkeypatch, re
     assert modes.controller_objects_missing(settings) == [
         "crd/opentelemetrycollectors.opentelemetry.io"
     ]
+
+
+# ------------------------------------------------------------------------------------------
+# Second review
+# ------------------------------------------------------------------------------------------
+
+
+def test_an_app_mode_uninstall_of_the_controller_is_refused(settings, cluster):
+    cluster(CONTROLLER, modes_by_name={"mlrun-ce-controller": "controller"})
+    settings.namespace, settings.release_name = "controller", "mlrun-ce-controller"
+    settings.mode, settings.controller_namespace = "app", "platform"
+    modes.resolve_mode(settings)
+
+    with pytest.raises(InstallerError) as raised:
+        cli.uninstall(settings)
+
+    assert "--mode controller" in str(raised.value)
+
+
+def test_an_unreadable_release_blocks_the_controller_teardown(settings, monkeypatch, recorder):
+    app = {"name": "mlrun-ce", "namespace": "team-a", "chart": "mlrun-ce-0.12.0"}
+    rec = recorder(
+        {"list": Result(0, json.dumps([CONTROLLER, app])), "get values": Result(1, "", "boom")}
+    )
+    monkeypatch.setattr(helm_ops, "helm", rec)
+    monkeypatch.setattr(modes, "helm", rec)
+    settings.mode, settings.non_interactive = "controller", True
+    modes.resolve_mode(settings)
+
+    with pytest.raises(InstallerError):
+        modes.refuse_an_unsafe_uninstall(settings)
+
+
+def test_an_unreadable_release_reads_as_unknown(settings, monkeypatch, recorder):
+    monkeypatch.setattr(modes, "helm", recorder(default=Result(1, "", "boom")))
+
+    assert modes.release_mode(settings, "r", "ns") == ""
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "nuclio.crd.create",
+        "pipelines.crd.enabled",
+        "pipelines.priority_class.enabled",
+        "spark-operator.controller.rbac.create",
+        "spark-operator.webhook.enable",
+    ],
+)
+def test_an_app_keeps_the_templated_cluster_objects_off(settings, key):
+    app_settings(settings)
+
+    flags = helm_ops.build_set_flags(settings)
+
+    assert f"{key}=false" in flags
+
+
+def test_controller_and_app_refuse_a_collector_without_its_operator(settings):
+    controller, app = modes.split_phases(
+        app_settings(settings, otel_set_by_cli=True, enable_otel_collector=True)
+    )
+
+    with pytest.raises(InstallerError):
+        modes.refuse_a_collector_without_its_operator(controller, app)
+
+    controller.enable_otel_operator = True
+    modes.refuse_a_collector_without_its_operator(controller, app)
+
+
+def test_a_collector_from_the_config_counts_over_the_file(settings):
+    app_settings(
+        settings,
+        enable_otel_collector=True,
+        mode_values={"opentelemetry": {"collector": {"enabled": False}}},
+    )
+
+    assert modes._otel_collector_on(settings)
+
+
+def test_model_monitoring_from_the_config_counts_over_the_file(settings):
+    app_settings(
+        settings,
+        enabled_by_config=["disable_model_monitoring"],
+        mode_values={"kafka": {"rbac": {"enabled": False}}},
+    )
+
+    assert modes._kafka_rbac_on(settings)
+
+
+def test_the_controller_needs_patch_on_crds(settings, monkeypatch, recorder, capture_logs):
+    logs = capture_logs(modes)
+    no_patch = {"can-i patch customresourcedefinitions": Result(0, "no")}
+    rec = recorder({**no_patch, "can-i": Result(0, "yes")})
+    monkeypatch.setattr(modes, "kubectl", rec)
+    settings.mode = "controller"
+
+    assert not modes.validate_mode(settings)
+    assert any("patch customresourcedefinitions" in line for line in logs)
+
+
+def test_the_collector_needs_the_rights_its_role_grants(
+    settings, monkeypatch, recorder, capture_logs
+):
+    logs = capture_logs(modes)
+    rec = recorder({"can-i patch namespaces": Result(0, "no"), "can-i": Result(0, "yes")})
+    monkeypatch.setattr(modes, "kubectl", rec)
+    app_settings(settings, enable_otel_collector=True, controller_in_this_run=True)
+
+    assert not modes.validate_mode(settings)
+    assert any("patch namespaces" in line and "--enable-otel off" in line for line in logs)
+
+
+def test_a_namespace_the_user_cannot_look_up_is_not_created(settings, monkeypatch, recorder):
+    rec = recorder({"get namespace": Result(1, "", "Error from server (Forbidden): ...")})
+    monkeypatch.setattr(cluster_ops, "kubectl", rec)
+
+    cluster_ops.ensure_namespace(settings)
+
+    assert not rec.ran("create namespace")
+
+
+def test_the_controller_skips_the_storage_class_check(settings, monkeypatch):
+    checked = []
+    monkeypatch.setattr(validators, "validate_helm_version", lambda s: True)
+    monkeypatch.setattr(validators, "validate_storage_class", lambda s: checked.append(1) or False)
+    settings.mode = "controller"
+
+    validators.run_blocking_validators(settings)
+
+    assert checked == []

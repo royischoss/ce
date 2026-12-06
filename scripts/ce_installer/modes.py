@@ -209,14 +209,17 @@ def chart_version(settings: Settings) -> str:
 
 
 def release_mode(settings: Settings, name: str, namespace: str) -> str:
-    """full, controller or app, from the release's marker or the mode file's tell-tale keys."""
+    """full, controller or app, from the release's marker or the mode file's tell-tale keys;
+    "" when its values can't be read."""
     result = helm(
         settings, "get", "values", name, "--namespace", namespace, "-o", "json", log_stdout=False
     )
+    if not result.ok:
+        return ""
     try:
-        values = json.loads(result.out) if result.ok and result.out.strip() else {}
+        values = json.loads(result.out) if result.out.strip() else {}
     except ValueError:
-        values = {}
+        return ""
     values = values if isinstance(values, dict) else {}
     marked = values.get(MODE_MARKER)
     if marked in MODES:
@@ -258,6 +261,8 @@ def refuse_conflicting_releases(settings: Settings) -> None:
         namespace = str(release.get("namespace") or settings.namespace)
         mode = release_mode(settings, name, namespace)
         where = f"{name} in '{namespace}' ({release.get('chart')})"
+        if not mode:
+            raise die(f"Can't read the values of {where}, so its mode is unknown.")
 
         if name == settings.release_name and namespace == settings.namespace:
             if mode != settings.mode:
@@ -297,10 +302,10 @@ def refuse_conflicting_releases(settings: Settings) -> None:
             )
 
 
-def refuse_a_split_release_in_full_mode(settings: Settings) -> None:
-    """--mode full on a controller or app release would bypass that mode's safeguards."""
+def refuse_a_mode_mismatch(settings: Settings) -> None:
+    """Another mode on a release would bypass its own mode's safeguards."""
     installed = release_mode(settings, settings.release_name, settings.namespace)
-    if installed == "full":
+    if installed in ("", settings.mode or "full"):
         return
     raise die(
         f"Release {settings.release_name} in '{settings.namespace}' was installed as "
@@ -362,7 +367,8 @@ def controller_objects_missing(settings: Settings) -> List[str]:
 
 
 def _otel_collector_on(settings: Settings) -> bool:
-    if settings.otel_set_by_cli:
+    # Set by a flag, the config or ENABLE_OTEL_COLLECTOR, it is written over -f.
+    if settings.otel_set_by_cli or settings.enable_otel_collector:
         return settings.enable_otel_collector
     return _lookup(merged_values(settings), "opentelemetry.collector.enabled") is True
 
@@ -370,7 +376,19 @@ def _otel_collector_on(settings: Settings) -> bool:
 def _kafka_rbac_on(settings: Settings) -> bool:
     if settings.disable_model_monitoring:
         return False
+    if "disable_model_monitoring" in settings.enabled_by_config:
+        return True
     return _lookup(merged_values(settings), "kafka.rbac.enabled") is not False
+
+
+def refuse_a_collector_without_its_operator(controller: Settings, app: Settings) -> None:
+    """controller+app: the app's collector hook waits for CRDs only the operator installs."""
+    operator_off = controller.otel_set_by_cli and not controller.enable_otel_operator
+    if operator_off and _otel_collector_on(app):
+        raise die(
+            "The OpenTelemetry collector needs the operator, which this run turns off on the "
+            "controller. Add --enable-otel-operator, or turn the collector off."
+        )
 
 
 def warn_about_controller_owned_options(settings: Settings) -> None:
@@ -393,6 +411,8 @@ def validate_mode(settings: Settings) -> bool:
             (verb, resource, "", "the controller's cluster-wide objects")
             for verb, resource in (
                 ("create", "customresourcedefinitions"),
+                # The installer applies the CRDs server-side, which is a patch.
+                ("patch", "customresourcedefinitions"),
                 ("create", "clusterroles"),
                 ("create", "clusterrolebindings"),
                 ("create", "mutatingwebhookconfigurations"),
@@ -422,8 +442,18 @@ def validate_mode(settings: Settings) -> bool:
         ]
     if _otel_collector_on(settings):
         why = "the OpenTelemetry collector (or --enable-otel off)"
+        # A role may grant only what its creator holds: the collector's ClusterRole rules.
         needed += [
-            ("create", resource, "", why) for resource in ("clusterroles", "clusterrolebindings")
+            (verb, resource, "", why)
+            for verb, resource in (
+                ("create", "clusterroles"),
+                ("create", "clusterrolebindings"),
+                ("get", "customresourcedefinitions"),
+                ("list", "customresourcedefinitions"),
+                ("get", "namespaces"),
+                ("patch", "namespaces"),
+                ("update", "namespaces"),
+            )
         ]
     return _report_rights(settings, needed, "Ask for these rights, or turn the feature off.") and ok
 
@@ -503,11 +533,15 @@ def reconcile_controller_crds(settings: Settings) -> None:
 
 def app_releases(settings: Settings) -> List[str]:
     """`name in 'namespace'` for every app release in the cluster."""
-    return [
-        f"{r.get('name')} in '{r.get('namespace')}'"
-        for r in _releases(settings, strict=True)
-        if release_mode(settings, str(r.get("name")), str(r.get("namespace"))) == "app"
-    ]
+    apps = []
+    for release in _releases(settings, strict=True):
+        name, namespace = str(release.get("name")), str(release.get("namespace"))
+        mode = release_mode(settings, name, namespace)
+        if not mode:
+            raise die(f"Can't read the values of {name} in '{namespace}': is it an app?")
+        if mode == "app":
+            apps.append(f"{name} in '{namespace}'")
+    return apps
 
 
 def refuse_an_unsafe_uninstall(settings: Settings) -> None:

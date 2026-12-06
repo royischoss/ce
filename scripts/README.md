@@ -679,8 +679,8 @@ Checked before anything is written. `--skip-validators` skips the check.
 
 | Mode | Needs |
 |---|---|
-| `controller` | `create` on CRDs, ClusterRoles, ClusterRoleBindings, MutatingWebhookConfigurations and PriorityClasses |
-| `app` | Namespaced resources in `NAMESPACE`. Also `create roles` and `create rolebindings` in the controller namespace, for Kafka (or pass `--disable-model-monitoring`), and `create clusterroles` and `create clusterrolebindings`, for the OpenTelemetry collector (or pass `--enable-otel off`) |
+| `controller` | `create` and `patch` on CRDs (the installer applies them server-side), `create` on ClusterRoles, ClusterRoleBindings, MutatingWebhookConfigurations and PriorityClasses |
+| `app` | Namespaced resources in `NAMESPACE`. Also `create roles` and `create rolebindings` in the controller namespace, for Kafka (or pass `--disable-model-monitoring`), and `create clusterroles` and `create clusterrolebindings`, for the OpenTelemetry collector (or pass `--enable-otel off`). The collector's ClusterRole grants `get`/`list` on CRDs and `get`/`patch`/`update` on namespaces, and Kubernetes lets you grant only what you hold, so you need those too |
 
 An app install also checks that the controller is installed: it looks for the Nuclio,
 Argo, Spark, MPI and Strimzi CRDs, the shared ClusterRoles and the PriorityClass. If any is

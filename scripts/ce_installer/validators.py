@@ -448,7 +448,9 @@ def run_blocking_validators(settings: Settings) -> None:
     """
     log_info("Running pre-install validators...")
     failed = not validate_helm_version(settings)
-    failed |= not validate_storage_class(settings)
+    if settings.mode != "controller":
+        # The controller has no volumes.
+        failed |= not validate_storage_class(settings)
     if failed:
         raise die(
             "One or more required pre-install checks failed (see above). Bypass with "
